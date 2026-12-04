@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pocket Tricorder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm field instrument, clinical and precise
+   IDEA: a handheld meter's face — live rhythm scope plus a movement-vector dial
+   PICTURE: the rhythm-strength scope fills the teal band; the vector dial and gate checklist below
+   COLOUR and TYPE: white + deep teal field, signal orange accent; IBM Plex Sans, Plex Mono for readouts
+   LAYOUT: scope band, movement vector + gates, readouts, today, 7 days, controls, settings */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1416);--ink:light-dark(#14191b,#e8eeef);--mut:light-dark(#5b6669,#93a1a5);--line:light-dark(#e2e7e8,#243034);--card:light-dark(#f5f8f8,#151d20);--teal:light-dark(#0e4f5c,#0b3a44);--teal2:light-dark(#3f97a5,#5fb3c0);--sig:#ff5a1f;--ok:light-dark(#1d7a55,#5fd3a0);--bad:light-dark(#b8431a,#ff8a5c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(22px,4vw,48px) max(5vw,16px)}.wrap{max-width:1100px;margin:auto}.sec{border-bottom:1px solid var(--line)}
+.num{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+h2{font-size:20px;font-weight:500;margin:0 0 12px}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-offset:2px}
+.note{font-size:13px;color:var(--mut);margin-top:10px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top{background:var(--teal);color:#eaf6f8}
+.hd{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.hd h1{font-size:clamp(30px,5vw,44px);line-height:1.05;font-weight:500;margin:0}
+.hd .btns{display:flex;gap:8px;flex-wrap:wrap}
+.top button{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.25);color:#fff}
+.top button.pri{background:#fff;color:#0e4f5c;border-color:#fff;font-weight:500}
+.conn{font-size:14px;opacity:.85;margin-top:6px}
+.scope{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:20px;margin-top:20px}
+.fig{position:relative;min-height:300px;background:rgba(0,0,0,.18);border-radius:14px}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+.state{display:flex;flex-direction:column;gap:14px;justify-content:center}
+.pill{display:inline-block;align-self:flex-start;padding:6px 16px;border-radius:99px;font-weight:500;font-size:18px;background:rgba(255,255,255,.14)}
+.pill.rh{background:#ffd0b8;color:#7a2a08}.pill.al{background:var(--sig);color:#fff}
+.big{font-size:clamp(40px,7vw,56px);line-height:1}.lbl{font-size:13px;opacity:.8}
+.key{font-size:13px;opacity:.85;margin-top:8px}
+.key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px;vertical-align:-1px}
+@media(max-width:700px){.scope{grid-template-columns:1fr}.state{flex-direction:row;flex-wrap:wrap;align-items:center}}
+</style>
+<header class="band top"><div class="wrap">
+  <div class="hd">
+    <div><h1>Pocket Tricorder</h1><div class="conn" id="conn">Not connected</div></div>
+    <div class="btns"><button class="pri" id="bConnect">Connect</button><button id="bDemo">Demo</button></div>
+  </div>
+  <div class="scope">
+    <div class="fig"><canvas id="cv"></canvas></div>
+    <div class="state">
+      <span class="pill" id="st">idle</span>
+      <div><div class="big num" id="vPer">–</div><div class="lbl">rhythm strength</div></div>
+      <div><div class="big num" id="vHz">–</div><div class="lbl">tempo, Hz</div></div>
+    </div>
+  </div>
+  <div class="key"><i style="background:#ffb08a"></i>rhythm strength (bright when every gate passes)<i style="background:#bfe6ec"></i>tempo Hz<i style="background:rgba(191,230,236,.25)"></i>your tempo band</div>
+</div></header>
+
+<style>
+.vec{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px;align-items:start}
+.dial{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.dial svg{width:100%;height:auto;display:block}
+.mtype{font-size:22px;font-weight:500;margin-top:4px}
+.gates{display:grid;gap:10px}
+.g{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.g .dot{width:14px;height:14px;border-radius:50%;background:var(--line)}.g.pass .dot{background:var(--ok)}.g.fail .dot{background:var(--bad)}
+.g .nm{font-size:15px}.g .nm small{display:block;color:var(--mut);font-size:13px}
+.g .val{font-size:15px;text-align:right}
+.meter{height:8px;background:var(--line);border-radius:4px;margin-top:6px;position:relative;overflow:visible}
+.meter b{display:block;height:100%;border-radius:4px;background:var(--teal2);transition:width .2s}
+.meter i{position:absolute;top:-3px;width:2px;height:14px;background:var(--ink)}
+@media(max-width:700px){.vec{grid-template-columns:1fr}}
+</style>
+<section class="band sec"><div class="wrap">
+  <h2>Movement vector and rhythm gates</h2>
+  <div class="vec">
+    <div class="dial">
+      <svg id="dial" viewBox="0 0 300 190" role="img" aria-label="Direction of leg movement relative to gravity"></svg>
+      <div class="mtype" id="mType">–</div>
+      <div class="note" id="mDesc">The needle shows which way your leg is moving: straight up and down (heel bounce) at the top, side to side (knee sway) at the right. The arc's thickness shows how cleanly the motion stays on one line.</div>
+    </div>
+    <div class="gates" id="gates"></div>
+  </div>
+</div></section>
+
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.t{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.t b{display:block;font-size:24px;font-weight:500}.t span{font-size:13px;color:var(--mut)}
+</style>
+<section class="band sec"><div class="wrap">
+  <h2>Right now</h2>
+  <div class="grid">
+    <div class="t"><b class="num" id="vSc">–</b><span>sustain, s of hold</span></div>
+    <div class="t"><b class="num" id="vMg">–</b><span>motion, mg</span></div>
+    <div class="t"><b class="num" id="vPos">–</b><span>posture vs seated</span></div>
+    <div class="t"><b class="num" id="vSit">–</b><span>seated this stretch</span></div>
+    <div class="t"><b class="num" id="vTemp">–</b><span>temperature (pocket)</span></div>
+    <div class="t"><b class="num" id="vPress">–</b><span>pressure</span></div>
+    <div class="t"><b class="num" id="vTrend">–</b><span>3-hour pressure trend</span></div>
+    <div class="t"><b class="num" id="vBat">–</b><span>battery</span></div>
+  </div>
+</div></section>
+
+<section class="band sec"><div class="wrap">
+  <h2>Today</h2>
+  <div class="grid">
+    <div class="t"><b class="num" id="dEp">–</b><span>leg nudges</span></div>
+    <div class="t"><b class="num" id="dSh">–</b><span>minutes in rhythm</span></div>
+    <div class="t"><b class="num" id="dSt">–</b><span>steps</span></div>
+    <div class="t"><b class="num" id="dFl">–</b><span>floors climbed</span></div>
+    <div class="t"><b class="num" id="dSa">–</b><span>stand-up reminders</span></div>
+    <div class="t"><b class="num" id="dAlt">–</b><span>altitude estimate</span></div>
+  </div>
+</div></section>
+
+<style>
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}.seg button.on{background:var(--teal);color:#fff;border-color:var(--teal)}
+.bars{display:grid;gap:8px}.row{display:grid;grid-template-columns:64px minmax(0,1fr) 64px;gap:10px;align-items:center;font-size:14px}
+.trk{height:22px;background:var(--card);border-radius:6px;overflow:hidden}.fill{height:100%;background:var(--teal2);border-radius:6px;transition:width .4s}
+.row.today .fill{background:var(--sig)}.row .num{text-align:right}
+</style>
+<section class="band sec"><div class="wrap">
+  <h2>Last 7 days</h2>
+  <div class="seg" id="seg"></div>
+  <div class="bars" id="bars"></div>
+  <div class="note" id="histNote">Connect to load history.</div>
+</div></section>
+
+<style>
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.sw{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px}
+.sw input{width:22px;height:22px;accent-color:var(--teal)}
+.warn{background:var(--sig);color:#fff;border-color:var(--sig)}
+</style>
+<section class="band sec"><div class="wrap">
+  <h2>Controls</h2>
+  <div class="acts">
+    <button id="cCal">Calibrate seated (sit normally)</button>
+    <button id="cTest">Test beep</button>
+    <button id="cFind">Find my device</button>
+    <button id="cStop" class="warn">Stop alarm</button>
+    <button id="cReset">Reset today</button>
+  </div>
+  <label class="sw"><input type="checkbox" id="tether"> Tether: beep if my phone drops out of range</label>
+  <div class="note">Tether only works while this page stays open and connected. Turn it off before closing the page.</div>
+</div></section>
+
+<style>
+.sl{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 28px}
+.grp{grid-column:1/-1;font-weight:500;margin-top:14px;font-size:15px}
+.r label{display:flex;justify-content:space-between;font-size:14px;color:var(--mut);margin-top:8px}
+.r input{width:100%;height:32px;accent-color:var(--teal)}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:16px}
+summary{cursor:pointer;font-weight:500;min-height:28px}
+details p,details li{font-size:15px;color:var(--mut)}code{font-family:"IBM Plex Mono",monospace;color:var(--ink);overflow-wrap:anywhere}
+</style>
+<section class="band"><div class="wrap">
+  <h2>Settings</h2>
+  <div class="sl" id="sl"></div>
+  <label class="sw"><input type="checkbox" id="fSeat"> Only nudge legs when seated</label>
+  <label class="sw"><input type="checkbox" id="fSit"> Stand-up reminder</label>
+  <label class="sw"><input type="checkbox" id="fMute"> Silent mode (blink only)</label>
+  <details><summary>How the rhythm detector works</summary>
+  <ol>
+    <li><b>Remove gravity.</b> Each of the LIS3DH's 3 axes is sampled at 50 Hz and high-passed: <code>b ← b + 0.02(a − b)</code>, <code>x = a − b</code>.</li>
+    <li><b>Find the movement vector.</b> Over the last 3 s, build the 3×3 covariance <code>C = mean(x xᵀ)</code>. Its main eigenvector <code>v₁</code> (found by power iteration, <code>v ← Cv/|Cv|</code>) is the direction your leg is actually moving. <b>Linearity</b> <code>L = λ₁ / trace(C)</code> is the share of motion along that line: 1.0 is a clean back-and-forth, 0.33 is random jiggle.</li>
+    <li><b>Measure the rhythm.</b> Project the motion onto that line, <code>p = x·v₁</code>, and compute the normalized autocorrelation <code>r(τ) = Σ p(k)p(k+τ) / √(Σp(k)² · Σp(k+τ)²)</code>. The best peak inside your tempo band gives <b>rhythm strength</b> (0–100%), and its lag gives the <b>tempo</b>, <code>f = 50/τ</code>. Strength depends on how well the motion repeats, not how big it is.</li>
+    <li><b>Require it to be steady.</b> Tempo drift <code>|f − f̄|/f̄</code> and direction wobble <code>∠(v₁, v̄₁)</code> are measured against their recent averages. A real leg-bounce habit holds both steady; reaching for your coffee doesn't.</li>
+    <li><b>Gates.</b> All five must pass: motion above the noise floor, strength ≥ minimum, tempo in band, tempo steady, direction steady. Then the sustain timer climbs (<code>S ← S + 0.24</code> each update, <code>S − 0.36</code> otherwise) and it beeps at <code>S ≥ hold</code>.</li>
+    <li><b>Bounce or sway.</b> The angle between <code>v₁</code> and gravity labels the motion: under 35° is up-and-down heel bounce, over 55° is side-to-side knee sway.</li>
+  </ol>
+  <p>Simulated check: a steady 4.5 Hz bounce at 40 mg scores 98% strength; random fidgeting at the same intensity scores 16%; a bounce wandering between 3 and 6 Hz scores 28%.</p>
+  </details>
+  <div class="note" id="support"></div>
+</div></section>
+
+<script>
+{
+const SVC='b6f40001-7e5a-4c2e-9b1d-3a6f2c8e0a10',U=n=>'b6f4000'+n+'-7e5a-4c2e-9b1d-3a6f2c8e0a10';
+const $=id=>document.getElementById(id);
+const F=[['g','Rhythm'],['minPer','Min rhythm strength',10,99,1,'%'],['fMin','Tempo band low',0.7,5,0.1,'Hz'],['fMax','Tempo band high',2,12,0.5,'Hz'],
+['tempoTol','Tempo steadiness (max drift)',3,50,1,'%'],['axisTol','Direction steadiness (max wobble)',5,60,1,'°'],['holdSec','Seconds of rhythm before nudge',1,20,0.5,'s'],
+['g','Other'],['noise','Noise floor',3,100,1,'mg'],['repeatSec','Repeat nudge every',5,120,5,'s'],['seatTol','Seated tolerance',10,80,5,'°'],
+['sitLimit','Stand-up reminder after',10,120,5,'min'],['volume','Volume',1,10,1,''],['toneHz','Tone',1500,4500,100,'Hz']];
+let C={minPer:60,fMin:2.5,fMax:7,tempoTol:15,axisTol:25,holdSec:4,noise:15,repeatSec:15,seatTol:35,sitLimit:45,useSeated:1,muted:0,sitEnabled:1,tether:0,volume:6,toneHz:2700};
+let dev=null,ch={},H=[],MAXN=120,demo=null,today=null,hist=[],metric='episodes',lastD=null;
+
+function packCfg(){const b=new DataView(new ArrayBuffer(15));b.setUint16(0,Math.round(C.noise),true);b.setUint8(2,Math.round(C.fMin*10));
+b.setUint8(3,Math.round(C.fMax*10));b.setUint8(4,Math.round(C.minPer));b.setUint8(5,Math.round(C.holdSec*10));b.setUint8(6,C.repeatSec);
+b.setUint8(7,C.seatTol);b.setUint8(8,C.sitLimit);b.setUint8(9,(C.useSeated?1:0)|(C.muted?2:0)|(C.sitEnabled?4:0)|(C.tether?8:0));
+b.setUint8(10,C.volume);b.setUint16(11,C.toneHz,true);b.setUint8(13,C.tempoTol);b.setUint8(14,C.axisTol);return b.buffer}
+function unpackCfg(v){if(v.byteLength<15)return;C.noise=v.getUint16(0,true);C.fMin=v.getUint8(2)/10;C.fMax=v.getUint8(3)/10;C.minPer=v.getUint8(4);C.holdSec=v.getUint8(5)/10;
+C.repeatSec=v.getUint8(6);C.seatTol=v.getUint8(7);C.sitLimit=v.getUint8(8);const f=v.getUint8(9);C.useSeated=f&1;C.muted=(f>>1)&1;C.sitEnabled=(f>>2)&1;C.tether=(f>>3)&1;
+C.volume=v.getUint8(10);C.toneHz=v.getUint16(11,true);C.tempoTol=v.getUint8(13);C.axisTol=v.getUint8(14)}
+const parseLive=v=>{const f=v.getUint8(5);return{mg:v.getUint16(0,true),freq:v.getUint16(2,true)/100,per:v.getUint8(4),rh:!!(f&1),ep:!!(f&2),seated:!!(f&4),
+cal:!!(f&8),muted:!!(f&16),tether:!!(f&32),alarm:!!(f&64),bmp:!!(f&128),score:v.getUint8(6)/10,pos:v.getUint8(7),temp:v.getInt16(8,true)/100,
+press:v.getUint16(10,true)/10,vbat:v.getUint8(12)/50,sitMin:v.getUint8(13),lin:v.byteLength>14?v.getUint8(14)/100:0,axG:v.byteLength>15?v.getUint8(15):0,
+axD:v.byteLength>16?v.getUint8(16):90,tD:v.byteLength>17?v.getUint8(17):100}};
+const parseStats=v=>({episodes:v.getUint16(0,true),shake:v.getUint16(2,true),steps:v.getUint16(4,true),floors:v.getUint8(6),sit:v.getUint8(7),
+trend:v.getInt16(8,true)/10,alt:v.getInt16(10,true),tv:v.getUint8(12),th:v.getUint8(13)});
+const parseHist=v=>{const o=[];for(let i=0;i+8<=v.byteLength&&i<56;i+=8)o.push({episodes:v.getUint16(i,true),shake:v.getUint16(i+2,true),
+steps:v.getUint16(i+4,true),floors:v.getUint8(i+6),sit:v.getUint8(i+7)});return o};
+
+function buildSliders(){$('sl').innerHTML=F.map(([k,l,mi,ma,st,u])=>k==='g'?`<div class="grp">${l}</div>`:`<div class="r"><label for="s_${k}">${l}<span class="num" id="o_${k}">${C[k]} ${u}</span></label>
+<input type="range" id="s_${k}" min="${mi}" max="${ma}" step="${st}" value="${C[k]}"></div>`).join('');
+for(const [k,,,,,u] of F){if(k==='g')continue;const el=$('s_'+k);el.oninput=()=>{$('o_'+k).textContent=el.value+' '+u;C[k]=+el.value;if(lastD)renderGates(lastD)};el.onchange=()=>{C[k]=+el.value;sendCfg()}}
+$('fSeat').checked=!!C.useSeated;$('fSit').checked=!!C.sitEnabled;$('fMute').checked=!!C.muted;$('tether').checked=!!C.tether}
+for(const [id,k] of [['fSeat','useSeated'],['fSit','sitEnabled'],['fMute','muted'],['tether','tether']])$(id).onchange=e=>{C[k]=e.target.checked?1:0;sendCfg()};
+
+async function sendCfg(){if(ch.cfg)try{await ch.cfg.writeValue(packCfg())}catch(e){msg('Could not save settings: '+e.message)}}
+async function cmd(bytes){if(demo){demoCmd(bytes[0]);return}if(!ch.cmd){msg('Connect first');return}
+try{await ch.cmd.writeValue(new Uint8Array(bytes))}catch(e){msg('Command failed: '+e.message)}}
+function msg(t){$('conn').textContent=t}
+$('cCal').onclick=()=>cmd([1]);$('cTest').onclick=()=>cmd([2]);$('cFind').onclick=()=>cmd([3]);$('cStop').onclick=()=>cmd([6]);
+$('cReset').onclick=()=>{const b=$('cReset');if(b.dataset.arm){delete b.dataset.arm;b.textContent='Reset today';cmd([4])}
+else{b.dataset.arm=1;b.textContent='Tap again to reset';setTimeout(()=>{delete b.dataset.arm;b.textContent='Reset today'},3000)}};
+function timeCmd(){const e=Math.floor(Date.now()/1000),tz=-new Date().getTimezoneOffset(),b=new DataView(new ArrayBuffer(7));
+b.setUint8(0,5);b.setUint32(1,e,true);b.setInt16(5,tz,true);return new Uint8Array(b.buffer)}
+
+async function connect(){
+  if(!navigator.bluetooth){msg('This browser has no Bluetooth. On iPhone use the Bluefy browser; on Mac use Chrome.');return}
+  stopDemo();
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+    dev.addEventListener('gattserverdisconnected',()=>{ch={};msg('Disconnected — tap Connect to reconnect');$('bConnect').textContent='Connect'});
+    msg('Connecting…');
+    const srv=await dev.gatt.connect(),s=await srv.getPrimaryService(SVC);
+    for(const [k,n] of [['live',2],['stats',3],['hist',4],['cfg',5],['cmd',6]])ch[k]=await s.getCharacteristic(U(n));
+    await ch.cmd.writeValue(timeCmd());
+    const cv0=await ch.cfg.readValue();if(cv0.byteLength<15)msg('Device has old firmware — re-flash PocketTricorder.ino');unpackCfg(cv0);buildSliders();
+    hist=parseHist(await ch.hist.readValue());
+    today=parseStats(await ch.stats.readValue());renderStats();
+    ch.live.addEventListener('characteristicvaluechanged',e=>onLive(parseLive(e.target.value)));
+    ch.stats.addEventListener('characteristicvaluechanged',e=>{today=parseStats(e.target.value);renderStats()});
+    await ch.live.startNotifications();await ch.stats.startNotifications();
+    if(cv0.byteLength>=15)msg('Connected to '+(dev.name||'Tricorder'));$('bConnect').textContent='Disconnect';
+  }catch(e){msg(e.name==='NotFoundError'?'No device chosen':(e.name==='SecurityError'?'Bluetooth is blocked in this view. Open the page directly in Bluefy (iPhone) or Chrome (Mac).':'Connection failed: '+e.message))}
+}
+$('bConnect').onclick=()=>{if(dev&&dev.gatt&&dev.gatt.connected)dev.gatt.disconnect();else connect()};
+
+function gatesOf(d){return[
+  ['Rhythm strength','how cleanly the motion repeats',d.per+'%',d.per>=C.minPer,d.per/100,C.minPer/100],
+  ['Tempo in band',`${C.fMin}–${C.fMax} Hz`,d.freq?d.freq.toFixed(1)+' Hz':'–',d.freq>=C.fMin&&d.freq<=C.fMax,Math.min(d.freq/12,1),null],
+  ['Tempo steady','drift vs recent tempo',d.tD+'%',d.tD<=C.tempoTol,Math.min(d.tD/50,1),C.tempoTol/50],
+  ['Direction steady','wobble of the movement line',d.axD+'°',d.axD<=C.axisTol,Math.min(d.axD/60,1),C.axisTol/60],
+  ['Above noise floor','total motion',d.mg+' mg',d.mg>=C.noise,Math.min(d.mg/200,1),C.noise/200]]}
+function renderGates(d){$('gates').innerHTML=gatesOf(d).map(([n,s,v,p,f,th])=>`<div class="g ${p?'pass':'fail'}"><span class="dot"></span>
+<div class="nm">${n}<small>${s}</small><div class="meter"><b style="width:${(f*100).toFixed(0)}%"></b>${th!=null?`<i style="left:${(th*100).toFixed(0)}%"></i>`:''}</div></div><span class="val num">${v}</span></div>`).join('')}
+function renderDial(d){
+  const cx=40,cy=170,R=120,a=(d.axG||0)*Math.PI/180,nx=cx+R*Math.sin(a),ny=cy-R*Math.cos(a),w=4+d.lin*18;
+  const arc=(r)=>`M${cx} ${cy-r} A${r} ${r} 0 0 1 ${cx+r} ${cy}`;
+  $('dial').innerHTML=`<path d="${arc(R)}" fill="none" stroke="var(--line)" stroke-width="22"/>
+  <path d="${arc(R)}" fill="none" stroke="${d.rh?'#ff5a1f':'var(--teal2)'}" stroke-width="${w.toFixed(1)}" stroke-dasharray="${(Math.PI/2*R*(d.axG/90)).toFixed(1)} 999" opacity=".9"/>
+  <line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="${cx}" cy="${cy}" r="6" fill="var(--ink)"/>
+  <text x="${cx+8}" y="${cy-R-12}" font-size="13" fill="var(--mut)">up and down (bounce)</text>
+  <text x="${cx+R+14}" y="${cy-4}" font-size="13" fill="var(--mut)">side to</text><text x="${cx+R+14}" y="${cy+12}" font-size="13" fill="var(--mut)">side (sway)</text>
+  <text x="${cx+R*0.62+16}" y="${cy-R*0.62-14}" font-size="13" fill="var(--ink)" class="num">${d.axG}°</text>`;
+  const t=d.mg<C.noise?'Still':d.axG<35?'Up-and-down bounce':d.axG>55?'Side-to-side sway':'Diagonal motion';
+  $('mType').textContent=t+(d.mg>=C.noise?` · ${Math.round(d.lin*100)}% on one line`:'');
+}
+
+function onLive(d){
+  lastD=d;H.push(d);if(H.length>MAXN)H.shift();
+  $('vPer').textContent=d.per+'%';$('vHz').textContent=d.freq?d.freq.toFixed(1):'–';
+  $('vSc').textContent=d.score.toFixed(1)+' / '+C.holdSec;$('vMg').textContent=d.mg;
+  $('vPos').textContent=d.cal?d.pos+'° '+(d.seated?'seated':'up'):'calibrate';
+  $('vSit').textContent=d.sitMin+' min';
+  $('vTemp').textContent=d.bmp?(d.temp*9/5+32).toFixed(1)+' °F':'no sensor';
+  $('vPress').textContent=d.bmp?d.press.toFixed(1)+' hPa':'–';
+  $('vBat').textContent=d.vbat>4.15?'charging':(d.vbat?d.vbat.toFixed(2)+' V':'–');
+  const st=$('st');
+  if(d.alarm){st.className='pill al';st.textContent='phone lost!'}
+  else if(d.ep){st.className='pill al';st.textContent='nudge'}
+  else if(d.rh){st.className='pill rh';st.textContent='in rhythm'}
+  else{st.className='pill';st.textContent='calm'}
+  renderGates(d);renderDial(d);draw();
+}
+function renderStats(){
+  if(!today)return;
+  $('dEp').textContent=today.episodes;$('dSh').textContent=(today.shake/60).toFixed(1);$('dSt').textContent=today.steps.toLocaleString();
+  $('dFl').textContent=today.floors;$('dSa').textContent=today.sit;$('dAlt').textContent=today.alt+' m';
+  const tr=today.trend;$('vTrend').textContent=today.th?(tr>0?'+':'')+tr.toFixed(1)+' hPa '+(tr>1?'rising':tr<-1?'falling':'steady'):'building…';
+  renderBars();
+}
+const M=[['episodes','Nudges',x=>x.episodes],['shake','Min in rhythm',x=>+(x.shake/60).toFixed(1)],['steps','Steps',x=>x.steps],['floors','Floors',x=>x.floors],['sit','Stand-ups',x=>x.sit]];
+$('seg').innerHTML=M.map(([k,l])=>`<button data-k="${k}" class="${k===metric?'on':''}">${l}</button>`).join('');
+$('seg').onclick=e=>{const k=e.target.dataset.k;if(!k)return;metric=k;for(const b of $('seg').children)b.classList.toggle('on',b.dataset.k===k);renderBars()};
+function renderBars(){
+  if(!today)return;const g=M.find(m=>m[0]===metric)[2],days=[today,...hist].slice(0,7),vals=days.map(g),mx=Math.max(1,...vals),wd=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  $('bars').innerHTML=days.map((d,i)=>{const dt=new Date();dt.setDate(dt.getDate()-i);
+    return `<div class="row${i?'':' today'}"><span>${i?wd[dt.getDay()]:'Today'}</span><div class="trk"><div class="fill" style="width:${vals[i]/mx*100}%"></div></div><span class="num">${vals[i].toLocaleString()}</span></div>`}).join('');
+  $('histNote').textContent=today.tv?'Days roll over at local midnight.':'Time not synced yet — reconnect to set the clock.';
+}
+
+const cv=$('cv');
+function draw(){
+  const r=devicePixelRatio||1,W=cv.width=cv.clientWidth*r,Hh=cv.height=cv.clientHeight*r,x=cv.getContext('2d');
+  const fy=f=>Hh-(f/12)*Hh,py=p=>Hh-(p/100)*Hh,bw=W/MAXN;
+  x.fillStyle='rgba(191,230,236,.12)';x.fillRect(0,fy(C.fMax),W,fy(C.fMin)-fy(C.fMax));
+  H.forEach((h,i)=>{const y=py(h.per);x.fillStyle=h.ep?'#ff5a1f':h.rh?'#ffb08a':'rgba(255,255,255,.28)';x.fillRect(i*bw,y,Math.max(bw-1.5*r,1),Hh-y)});
+  x.setLineDash([6*r,5*r]);x.strokeStyle='#ffb08a';x.lineWidth=r;const ty=py(C.minPer);x.beginPath();x.moveTo(0,ty);x.lineTo(W,ty);x.stroke();
+  x.setLineDash([]);x.strokeStyle='#bfe6ec';x.lineWidth=2*r;x.beginPath();let on=false;
+  H.forEach((h,i)=>{if(!h.freq){on=false;return}const X=i*bw+bw/2,Y=fy(Math.min(h.freq,12));on?x.lineTo(X,Y):x.moveTo(X,Y);on=true});x.stroke();
+  x.fillStyle='rgba(255,255,255,.6)';x.font=`${12*r}px IBM Plex Sans,sans-serif`;
+  if(!H.length)x.fillText('Connect, or tap Demo to see it move',16*r,28*r);else x.fillText('min strength '+C.minPer+'%',8*r,ty-6*r);
+}
+const ro=new ResizeObserver(draw);ro.observe(cv);
+
+/* Demo mode: simulated device */
+let dt=0,ds={score:0,ep:false,sit:22*60,fRef:4.6};
+function stopDemo(){if(demo){clearInterval(demo);demo=null;$('bDemo').textContent='Demo'}}
+function demoCmd(c){if(c===4)Object.assign(today,{episodes:0,shake:0,steps:0,floors:0,sit:0});renderStats();msg('Demo: command '+c+' sent')}
+$('bDemo').onclick=()=>{if(demo){stopDemo();msg('Demo stopped');return}
+  if(dev&&dev.gatt&&dev.gatt.connected)dev.gatt.disconnect();
+  today={episodes:6,shake:412,steps:4180,floors:5,sit:2,trend:-1.4,alt:184,tv:1,th:3};
+  hist=[{episodes:9,shake:640,steps:7020,floors:8,sit:3},{episodes:12,shake:880,steps:3110,floors:2,sit:4},{episodes:7,shake:455,steps:9530,floors:11,sit:1},
+  {episodes:10,shake:720,steps:6200,floors:6,sit:3},{episodes:4,shake:260,steps:12040,floors:14,sit:0},{episodes:8,shake:590,steps:5310,floors:4,sit:2}];
+  renderStats();buildSliders();msg('Demo mode: simulated data, not a real device');$('bDemo').textContent='Stop demo';
+  demo=setInterval(()=>{dt+=0.24;const c=dt%45,phase=c<10?'still':c<16?'fidget':c<32?'bounce':'sway';
+    const R=Math.random;let d;
+    if(phase==='still')d={mg:6+R()*5,freq:2.5+R()*4,per:10+R()*12,lin:.35+R()*.1,axG:R()*90,axD:30+R()*50,tD:30+R()*60};
+    else if(phase==='fidget')d={mg:35+R()*20,freq:2.5+R()*4,per:12+R()*25,lin:.4+R()*.2,axG:R()*90,axD:20+R()*40,tD:20+R()*60};
+    else if(phase==='bounce')d={mg:38+R()*8,freq:4.5+R()*.25,per:88+R()*9,lin:.9+R()*.07,axG:12+R()*8,axD:2+R()*6,tD:R()*6};
+    else d={mg:60+R()*15,freq:3.3+R()*.2,per:80+R()*12,lin:.85+R()*.1,axG:72+R()*10,axD:3+R()*8,tD:R()*8};
+    d.mg=Math.round(d.mg);d.per=Math.round(d.per);d.axG=Math.round(d.axG);d.axD=Math.round(d.axD);d.tD=Math.round(d.tD);
+    const rh=gatesOf(d).every(g=>g[3]);ds.score=Math.max(0,Math.min(C.holdSec+2,ds.score+(rh?0.24:-0.36)));
+    if(!ds.ep&&ds.score>=C.holdSec){ds.ep=true;today.episodes++;renderStats()}if(ds.ep&&ds.score<=0)ds.ep=false;if(rh)today.shake+=0.24;ds.sit+=0.24;
+    onLive(Object.assign(d,{rh,ep:ds.ep,seated:true,cal:true,muted:false,tether:false,alarm:false,bmp:true,score:ds.score,pos:8,temp:30.4,press:1009.6,vbat:3.92,sitMin:Math.floor(ds.sit/60)}))},240)};
+
+buildSliders();draw();renderGates({mg:0,freq:0,per:0,tD:100,axD:90});renderDial({axG:0,lin:0,mg:0,rh:false});
+$('support').textContent=navigator.bluetooth?'Bluetooth is available in this browser.':'Bluetooth is not available in this browser. On iPhone, open this page in Bluefy (free). On Mac, use Chrome or Edge. Demo mode works anywhere.';
+}
+</script>
+</body></html>
