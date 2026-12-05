@@ -45,7 +45,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
 <header class="band top"><div class="wrap">
   <div class="hd">
     <div><h1>Pocket Tricorder</h1><div class="conn" id="conn">Not connected</div></div>
-    <div class="btns"><button class="pri" id="bConnect">Connect</button><button id="bDemo">Demo</button></div>
+    <div class="btns"><button class="pri" id="bConnect">Connect</button><button id="bRec">● Record</button><button id="bDemo">Demo</button></div>
   </div>
   <div class="scope">
     <div class="fig"><canvas id="cv"></canvas></div>
@@ -57,6 +57,25 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
   </div>
   <div class="key"><i style="background:#ffb08a"></i>rhythm strength (bright when every gate passes)<i style="background:#bfe6ec"></i>tempo Hz<i style="background:rgba(191,230,236,.25)"></i>your tempo band</div>
 </div></header>
+
+<style>
+.rec{background:var(--card);border-bottom:1px solid var(--line)}
+.rec .wrap{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.rec .st{font-size:15px;display:flex;align-items:center;gap:8px}.rec .st i{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.rec.on .st i{background:var(--sig);animation:pulse 1s infinite}@keyframes pulse{50%{opacity:.3}}
+.rec .acts{display:flex;flex-wrap:wrap;gap:8px}
+.top #bRec.on{background:var(--sig);border-color:var(--sig)}
+</style>
+<section class="band rec" id="recBar" style="padding-block:14px"><div class="wrap">
+  <div class="st"><i></i><span id="recSt">Recorder ready — captures every scope update (about 4 per second)</span></div>
+  <div class="acts">
+    <button id="rMark" disabled>Mark moment</button>
+    <button id="rSave" disabled>Save recording CSV</button>
+    <button id="rCopy" disabled>Copy recording</button>
+    <button id="rClear" disabled>Clear</button>
+  </div>
+  <div class="note" style="margin:0;width:100%">Tip: tap <b>Mark moment</b> whenever you notice yourself shaking (or not). The marks give you a ground truth to tune the gates against. Keep the screen on while recording; iPhone pauses the page when it locks.</div>
+</div></section>
 
 <style>
 .vec{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px;align-items:start}
@@ -333,7 +352,53 @@ function renderDial(d){
   $('mType').textContent=t+(d.mg>=C.noise?` · ${Math.round(d.lin*100)}% on one line`:'');
 }
 
+/* ===== Live recorder ===== */
+const RHEAD=['local_time','ms','rhythm_strength_pct','tempo_hz','motion_mg','linearity','axis_vs_gravity_deg','axis_wobble_deg','tempo_drift_pct',
+'sustain_s','gate_strength','gate_band','gate_tempo_steady','gate_direction_steady','gate_noise','all_gates','device_rhythmic','nudge','seated','posture_deg','temp_c','pressure_hpa','mark'];
+let REC=[],recOn=false,recT0=0,markN=0,pendMark=0,wakeLock=null,lastRecMs=0,gapN=0;
+const recBtns=on=>{for(const id of ['rSave','rCopy','rClear'])$(id).disabled=!REC.length;$('rMark').disabled=!on};
+function recStatus(){const sec=recOn?(Date.now()-recT0)/1000:(REC.length?(REC[REC.length-1][1]-REC[0][1])/1000:0);
+  const t=Math.floor(sec/60)+':'+String(Math.floor(sec%60)).padStart(2,'0');
+  $('recSt').textContent=recOn?`Recording ${t} · ${REC.length.toLocaleString()} rows · ${markN} marks`+(gapN?` · ${gapN} gaps`:''):
+    (REC.length?`Stopped · ${t} · ${REC.length.toLocaleString()} rows · ${markN} marks — save before closing`:'Recorder ready — captures every scope update (about 4 per second)')}
+async function startRec(){
+  if(!demo&&!(dev&&dev.gatt&&dev.gatt.connected)){msg('Connect (or start Demo) before recording');return}
+  if(REC.length&&!$('bRec').dataset.over){$('bRec').dataset.over=1;$('recSt').textContent='Unsaved recording — tap Record again to start a new one (the old one will be cleared)';
+    setTimeout(()=>delete $('bRec').dataset.over,4000);return}
+  REC=[];markN=0;pendMark=0;gapN=0;lastRecMs=0;recOn=true;recT0=Date.now();
+  try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request('screen')}catch(e){wakeLock=null}
+  $('bRec').textContent='■ Stop';$('bRec').classList.add('on');$('recBar').classList.add('on');recBtns(true);recStatus();
+}
+function stopRec(){recOn=false;try{wakeLock&&wakeLock.release()}catch(e){}wakeLock=null;
+  $('bRec').textContent='● Record';$('bRec').classList.remove('on');$('recBar').classList.remove('on');recBtns(false);recStatus()}
+$('bRec').onclick=()=>recOn?stopRec():startRec();
+$('rMark').onclick=()=>{pendMark=++markN;recStatus()};
+document.addEventListener('visibilitychange',async()=>{if(recOn&&document.visibilityState==='visible'&&navigator.wakeLock&&!wakeLock){try{wakeLock=await navigator.wakeLock.request('screen')}catch(e){}}});
+window.addEventListener('beforeunload',e=>{if(REC.length&&!$('rSave').dataset.saved){e.preventDefault();e.returnValue=''}});
+function recRow(d){
+  const now=Date.now();if(lastRecMs&&now-lastRecMs>2000)gapN++;lastRecMs=now;
+  const g=gatesOf(d).map(x=>x[3]?1:0),dt=new Date(now);
+  const lt=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0')+' '+dt.toTimeString().slice(0,8)+'.'+String(dt.getMilliseconds()).padStart(3,'0');
+  REC.push([lt,now,d.per,+(+d.freq).toFixed(2),d.mg,+(+d.lin).toFixed(2),d.axG,d.axD,d.tD,+(+d.score).toFixed(1),...g,g.every(Boolean)?1:0,d.rh?1:0,d.ep?1:0,d.seated?1:0,d.cal?d.pos:'',
+    d.bmp?+(+d.temp).toFixed(2):'',d.bmp?+(+d.press).toFixed(1):'',pendMark||'']);
+  pendMark=0;delete $('rSave').dataset.saved;
+  if(REC.length%20===0)recStatus();
+  if(REC.length===1)recBtns(true);
+  if(REC.length>=4*3600*4.2){stopRec();$('recSt').textContent+=' (stopped at the 4-hour limit)'}
+}
+const recCsv=()=>[RHEAD.join(','),...REC.map(r=>r.join(','))].join('\n');
+async function saveText(name,text){const file=new File([text],name,{type:'text/csv'});
+  try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:name});return 'Shared '+name}}catch(e){if(e.name==='AbortError')return ''}
+  try{const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();return 'Saved '+name+'. If nothing downloaded, use Copy.'}
+  catch(e){return 'This browser blocked the file. Use Copy instead.'}}
+$('rSave').onclick=async()=>{const d=new Date(REC[0][1]),name='tricorder-recording-'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-'+d.toTimeString().slice(0,5).replace(':','')+'.csv';
+  const m=await saveText(name,recCsv());if(m){$('recSt').textContent=m;$('rSave').dataset.saved=1}};
+$('rCopy').onclick=async()=>{try{await navigator.clipboard.writeText(recCsv());$('recSt').textContent='Copied '+REC.length.toLocaleString()+' rows — paste into Sheets, Numbers or Excel';$('rSave').dataset.saved=1}catch(e){$('recSt').textContent='Copy was blocked by this browser'}};
+$('rClear').onclick=()=>{const b=$('rClear');if(b.dataset.arm){delete b.dataset.arm;b.textContent='Clear';REC=[];markN=0;recBtns(recOn);recStatus()}
+  else{b.dataset.arm=1;b.textContent='Tap again to clear';setTimeout(()=>{delete b.dataset.arm;b.textContent='Clear'},3000)}};
+
 function onLive(d){
+  if(recOn)recRow(d);
   lastD=d;H.push(d);if(H.length>MAXN)H.shift();
   $('vPer').textContent=d.per+'%';$('vHz').textContent=d.freq?d.freq.toFixed(1):'–';
   $('vSc').textContent=d.score.toFixed(1)+' / '+C.holdSec;$('vMg').textContent=d.mg;
