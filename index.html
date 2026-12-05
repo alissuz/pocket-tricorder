@@ -140,6 +140,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
   <div class="acts">
     <button id="cCal">Calibrate seated (sit normally)</button>
     <button id="cTest">Test beep</button>
+    <button id="cVibe">Test vibration</button>
     <button id="cFind">Find my device</button>
     <button id="cStop" class="warn">Stop alarm</button>
     <button id="cReset">Reset today</button>
@@ -151,6 +152,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
 <style>
 .sl{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 28px}
 .grp{grid-column:1/-1;font-weight:500;margin-top:14px;font-size:15px}
+.cue{align-items:center;margin-top:8px}.cuel{font-size:15px;margin-right:6px}
 .r label{display:flex;justify-content:space-between;font-size:14px;color:var(--mut);margin-top:8px}
 .r input{width:100%;height:32px;accent-color:var(--teal)}
 details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:16px}
@@ -162,7 +164,8 @@ details p,details li{font-size:15px;color:var(--mut)}code{font-family:"IBM Plex 
   <div class="sl" id="sl"></div>
   <label class="sw"><input type="checkbox" id="fSeat"> Only nudge legs when seated</label>
   <label class="sw"><input type="checkbox" id="fSit"> Stand-up reminder</label>
-  <label class="sw"><input type="checkbox" id="fMute"> Silent mode (blink only)</label>
+  <label class="sw"><input type="checkbox" id="fMute"> Silent mode (no beeps; vibration still works)</label>
+  <div class="seg cue" id="cue" role="radiogroup" aria-label="Nudge with"><span class="cuel">Nudge with</span><button data-m="0">Beep</button><button data-m="1">Vibrate</button><button data-m="2">Both</button></div>
   <details><summary>How the rhythm detector works</summary>
   <ol>
     <li><b>Remove gravity.</b> Each of the LIS3DH's 3 axes is sampled at 50 Hz and high-passed: <code>b ← b + 0.02(a − b)</code>, <code>x = a − b</code>.</li>
@@ -246,17 +249,18 @@ const $=id=>document.getElementById(id);
 const F=[['g','Rhythm'],['minPer','Min rhythm strength',10,99,1,'%'],['fMin','Tempo band low',0.7,5,0.1,'Hz'],['fMax','Tempo band high',2,12,0.5,'Hz'],
 ['tempoTol','Tempo steadiness (max drift)',3,50,1,'%'],['axisTol','Direction steadiness (max wobble)',5,60,1,'°'],['holdSec','Seconds of rhythm before nudge',1,20,0.5,'s'],
 ['g','Other'],['noise','Noise floor',3,100,1,'mg'],['repeatSec','Repeat nudge every',5,120,5,'s'],['seatTol','Seated tolerance',10,80,5,'°'],
-['sitLimit','Stand-up reminder after',10,120,5,'min'],['volume','Volume',1,10,1,''],['toneHz','Tone',1500,4500,100,'Hz']];
-let C={minPer:60,fMin:2.5,fMax:7,tempoTol:15,axisTol:25,holdSec:4,noise:15,repeatSec:15,seatTol:35,sitLimit:45,useSeated:1,muted:0,sitEnabled:1,tether:0,volume:6,toneHz:2700};
+['sitLimit','Stand-up reminder after',10,120,5,'min'],['volume','Beep volume',1,10,1,''],['toneHz','Beep tone',1500,4500,100,'Hz'],['vibeStrength','Vibration strength',1,10,1,'']];
+let C={minPer:60,fMin:2.5,fMax:7,tempoTol:15,axisTol:25,holdSec:4,noise:15,repeatSec:15,seatTol:35,sitLimit:45,useSeated:1,muted:0,sitEnabled:1,tether:0,volume:6,toneHz:2700,cueMode:2,vibeStrength:7};
 let dev=null,ch={},H=[],MAXN=120,demo=null,today=null,hist=[],metric='episodes',lastD=null;
 
-function packCfg(){const b=new DataView(new ArrayBuffer(15));b.setUint16(0,Math.round(C.noise),true);b.setUint8(2,Math.round(C.fMin*10));
+function packCfg(){const b=new DataView(new ArrayBuffer(17));b.setUint8(15,C.cueMode);b.setUint8(16,C.vibeStrength);b.setUint16(0,Math.round(C.noise),true);b.setUint8(2,Math.round(C.fMin*10));
 b.setUint8(3,Math.round(C.fMax*10));b.setUint8(4,Math.round(C.minPer));b.setUint8(5,Math.round(C.holdSec*10));b.setUint8(6,C.repeatSec);
 b.setUint8(7,C.seatTol);b.setUint8(8,C.sitLimit);b.setUint8(9,(C.useSeated?1:0)|(C.muted?2:0)|(C.sitEnabled?4:0)|(C.tether?8:0));
 b.setUint8(10,C.volume);b.setUint16(11,C.toneHz,true);b.setUint8(13,C.tempoTol);b.setUint8(14,C.axisTol);return b.buffer}
 function unpackCfg(v){if(v.byteLength<15)return;C.noise=v.getUint16(0,true);C.fMin=v.getUint8(2)/10;C.fMax=v.getUint8(3)/10;C.minPer=v.getUint8(4);C.holdSec=v.getUint8(5)/10;
 C.repeatSec=v.getUint8(6);C.seatTol=v.getUint8(7);C.sitLimit=v.getUint8(8);const f=v.getUint8(9);C.useSeated=f&1;C.muted=(f>>1)&1;C.sitEnabled=(f>>2)&1;C.tether=(f>>3)&1;
-C.volume=v.getUint8(10);C.toneHz=v.getUint16(11,true);C.tempoTol=v.getUint8(13);C.axisTol=v.getUint8(14)}
+C.volume=v.getUint8(10);C.toneHz=v.getUint16(11,true);C.tempoTol=v.getUint8(13);C.axisTol=v.getUint8(14);
+if(v.byteLength>=17){C.cueMode=Math.min(v.getUint8(15),2);C.vibeStrength=v.getUint8(16)}}
 const parseLive=v=>{const f=v.getUint8(5);return{mg:v.getUint16(0,true),freq:v.getUint16(2,true)/100,per:v.getUint8(4),rh:!!(f&1),ep:!!(f&2),seated:!!(f&4),
 cal:!!(f&8),muted:!!(f&16),tether:!!(f&32),alarm:!!(f&64),bmp:!!(f&128),score:v.getUint8(6)/10,pos:v.getUint8(7),temp:v.getInt16(8,true)/100,
 press:v.getUint16(10,true)/10,vbat:v.getUint8(12)/50,sitMin:v.getUint8(13),lin:v.byteLength>14?v.getUint8(14)/100:0,axG:v.byteLength>15?v.getUint8(15):0,
@@ -269,13 +273,16 @@ steps:v.getUint16(i+4,true),floors:v.getUint8(i+6),sit:v.getUint8(i+7)});return 
 function buildSliders(){$('sl').innerHTML=F.map(([k,l,mi,ma,st,u])=>k==='g'?`<div class="grp">${l}</div>`:`<div class="r"><label for="s_${k}">${l}<span class="num" id="o_${k}">${C[k]} ${u}</span></label>
 <input type="range" id="s_${k}" min="${mi}" max="${ma}" step="${st}" value="${C[k]}"></div>`).join('');
 for(const [k,,,,,u] of F){if(k==='g')continue;const el=$('s_'+k);el.oninput=()=>{$('o_'+k).textContent=el.value+' '+u;C[k]=+el.value;if(lastD)renderGates(lastD)};el.onchange=()=>{C[k]=+el.value;sendCfg()}}
-$('fSeat').checked=!!C.useSeated;$('fSit').checked=!!C.sitEnabled;$('fMute').checked=!!C.muted;$('tether').checked=!!C.tether}
+renderCue();$('fSeat').checked=!!C.useSeated;$('fSit').checked=!!C.sitEnabled;$('fMute').checked=!!C.muted;$('tether').checked=!!C.tether}
 for(const [id,k] of [['fSeat','useSeated'],['fSit','sitEnabled'],['fMute','muted'],['tether','tether']])$(id).onchange=e=>{C[k]=e.target.checked?1:0;sendCfg()};
 
 async function sendCfg(){if(ch.cfg)try{await ch.cfg.writeValue(packCfg())}catch(e){msg('Could not save settings: '+e.message)}}
 async function cmd(bytes){if(demo){demoCmd(bytes[0]);return}if(!ch.cmd){msg('Connect first');return}
 try{await ch.cmd.writeValue(new Uint8Array(bytes))}catch(e){msg('Command failed: '+e.message)}}
 function msg(t){$('conn').textContent=t}
+$('cVibe').onclick=()=>cmd([9]);
+function renderCue(){for(const b of $('cue').querySelectorAll('button')){const on=+b.dataset.m===C.cueMode;b.classList.toggle('on',on);b.setAttribute('aria-checked',on)}}
+$('cue').onclick=e=>{const m=e.target.dataset.m;if(m==null)return;C.cueMode=+m;renderCue();sendCfg()};
 $('cCal').onclick=()=>cmd([1]);$('cTest').onclick=()=>cmd([2]);$('cFind').onclick=()=>cmd([3]);$('cStop').onclick=()=>cmd([6]);
 $('cReset').onclick=()=>{const b=$('cReset');if(b.dataset.arm){delete b.dataset.arm;b.textContent='Reset today';cmd([4])}
 else{b.dataset.arm=1;b.textContent='Tap again to reset';setTimeout(()=>{delete b.dataset.arm;b.textContent='Reset today'},3000)}};
@@ -293,13 +300,13 @@ async function connect(){
     for(const [k,n] of [['live',2],['stats',3],['hist',4],['cfg',5],['cmd',6]])ch[k]=await s.getCharacteristic(U(n));
     try{ch.log=await s.getCharacteristic(U(7))}catch(e){ch.log=null}
     await ch.cmd.writeValue(timeCmd());
-    const cv0=await ch.cfg.readValue();if(cv0.byteLength<15)msg('Device has old firmware — re-flash PocketTricorder.ino');unpackCfg(cv0);buildSliders();
+    const cv0=await ch.cfg.readValue();if(cv0.byteLength<17)msg('Device firmware is older than this page — re-flash PocketTricorder.ino for vibration and day-log support');unpackCfg(cv0);buildSliders();
     hist=parseHist(await ch.hist.readValue());
     today=parseStats(await ch.stats.readValue());renderStats();
     ch.live.addEventListener('characteristicvaluechanged',e=>onLive(parseLive(e.target.value)));
     ch.stats.addEventListener('characteristicvaluechanged',e=>{today=parseStats(e.target.value);renderStats()});
     await ch.live.startNotifications();await ch.stats.startNotifications();
-    if(cv0.byteLength>=15)msg('Connected to '+(dev.name||'Tricorder'));$('bConnect').textContent='Disconnect';
+    if(cv0.byteLength>=17)msg('Connected to '+(dev.name||'Tricorder'));$('bConnect').textContent='Disconnect';
   }catch(e){msg(e.name==='NotFoundError'?'No device chosen':(e.name==='SecurityError'?'Bluetooth is blocked in this view. Open the page directly in Bluefy (iPhone) or Chrome (Mac).':'Connection failed: '+e.message))}
 }
 $('bConnect').onclick=()=>{if(dev&&dev.gatt&&dev.gatt.connected)dev.gatt.disconnect();else connect()};
