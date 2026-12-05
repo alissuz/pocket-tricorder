@@ -72,6 +72,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
     <button id="rMark" disabled>Mark moment</button>
     <button id="rSave" disabled>Save recording CSV</button>
     <button id="rCopy" disabled>Copy recording</button>
+    <button id="rSum" disabled>Save 15-min summary</button>
     <button id="rClear" disabled>Clear</button>
   </div>
   <div class="note" style="margin:0;width:100%">Tip: tap <b>Mark moment</b> whenever you notice yourself shaking (or not). The marks give you a ground truth to tune the gates against. Keep the screen on while recording; iPhone pauses the page when it locks.</div>
@@ -207,6 +208,8 @@ details p,details li{font-size:15px;color:var(--mut)}code{font-family:"IBM Plex 
 .days{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}.days button.on{background:var(--teal);color:#fff;border-color:var(--teal)}
 .inp{display:grid;gap:8px;margin-top:10px}.inp input{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:13px;overflow-x:auto}
+.bt{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}.bt th,.bt td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+.bt th{font-weight:500;color:var(--mut);font-size:13px}.bt td:first-child,.bt th:first-child{text-align:left}.scroll{overflow-x:auto}
 .prog{height:6px;background:var(--line);border-radius:3px;margin-top:8px;overflow:hidden}.prog b{display:block;height:100%;width:0;background:var(--teal2);transition:width .2s}
 </style>
 <section class="band sec lg"><div class="wrap">
@@ -233,6 +236,13 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   </div>
   <div class="figd"><canvas id="lcv"></canvas></div>
   <div class="lkey"><i style="background:rgba(127,119,221,.35)"></i>estimated sleep<i style="background:#8a979b"></i>activity (log scale)<i style="background:#ff8a5c"></i>seconds in rhythm<i style="background:#3f97a5"></i>steps<i style="background:#ff5a1f"></i>nudge</div>
+  <h3 style="font-size:17px;font-weight:500;margin:22px 0 6px">Leg rhythm summary</h3>
+  <div class="seg" id="binSeg" aria-label="Summary interval"></div>
+  <div class="figd" style="min-height:220px"><canvas id="bcv"></canvas></div>
+  <div class="lkey"><i style="background:rgba(160,172,176,.5)"></i>gray: not in rhythm<i style="background:#ffb08a"></i>orange: in rhythm<i style="background:#ff5a1f"></i>red: nudge active<i style="background:#0e4f5c"></i>avg tempo (Hz, right scale)</div>
+  <div class="acts" style="margin-top:10px"><button id="bSave">Save summary CSV</button><button id="bCopy">Copy summary</button></div>
+  <div class="scroll" style="margin-top:10px"><table class="bt" id="bTab"></table></div>
+  <div class="note" id="bNote">Per-interval totals from the device log. Gray + orange + red seconds add up to the time logged in that interval. Needs the latest firmware; older log minutes only have orange seconds.</div>
   <div class="sl" id="slSleep"></div>
   <label class="sw"><input type="checkbox" id="slNaps"> Also count daytime naps (outside the night window)</label>
   <details><summary>How the sleep estimate works</summary>
@@ -356,7 +366,7 @@ function renderDial(d){
 const RHEAD=['local_time','ms','rhythm_strength_pct','tempo_hz','motion_mg','linearity','axis_vs_gravity_deg','axis_wobble_deg','tempo_drift_pct',
 'sustain_s','gate_strength','gate_band','gate_tempo_steady','gate_direction_steady','gate_noise','all_gates','device_rhythmic','nudge','seated','posture_deg','temp_c','pressure_hpa','mark'];
 let REC=[],recOn=false,recT0=0,markN=0,pendMark=0,wakeLock=null,lastRecMs=0,gapN=0;
-const recBtns=on=>{for(const id of ['rSave','rCopy','rClear'])$(id).disabled=!REC.length;$('rMark').disabled=!on};
+const recBtns=on=>{for(const id of ['rSave','rCopy','rClear','rSum'])$(id).disabled=!REC.length;$('rMark').disabled=!on};
 function recStatus(){const sec=recOn?(Date.now()-recT0)/1000:(REC.length?(REC[REC.length-1][1]-REC[0][1])/1000:0);
   const t=Math.floor(sec/60)+':'+String(Math.floor(sec%60)).padStart(2,'0');
   $('recSt').textContent=recOn?`Recording ${t} · ${REC.length.toLocaleString()} rows · ${markN} marks`+(gapN?` · ${gapN} gaps`:''):
@@ -394,6 +404,16 @@ async function saveText(name,text){const file=new File([text],name,{type:'text/c
 $('rSave').onclick=async()=>{const d=new Date(REC[0][1]),name='tricorder-recording-'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'-'+d.toTimeString().slice(0,5).replace(':','')+'.csv';
   const m=await saveText(name,recCsv());if(m){$('recSt').textContent=m;$('rSave').dataset.saved=1}};
 $('rCopy').onclick=async()=>{try{await navigator.clipboard.writeText(recCsv());$('recSt').textContent='Copied '+REC.length.toLocaleString()+' rows — paste into Sheets, Numbers or Excel';$('rSave').dataset.saved=1}catch(e){$('recSt').textContent='Copy was blocked by this browser'}};
+function recSummaryCsv(){
+  const size=15*60000,B=new Map();
+  for(let i=0;i<REC.length;i++){const r=REC[i],ms=r[1],dt=Math.min(((REC[i+1]?REC[i+1][1]:ms+240)-ms),1000)/1000,k=Math.floor(ms/size)*size;
+    if(!B.has(k))B.set(k,{gray:0,orange:0,red:0,eps:0,tw:0,tsum:0,psum:0,n:0,marks:0,sec:0});const b=B.get(k);
+    const red=r[17]===1,org=!red&&r[16]===1;if(red)b.red+=dt;else if(org)b.orange+=dt;else b.gray+=dt;b.sec+=dt;
+    if(red&&!(REC[i-1]&&REC[i-1][17]===1))b.eps++;if((red||org)&&r[3]>0){b.tw+=dt;b.tsum+=dt*r[3]}b.psum+=r[2];b.n++;if(r[22]!=='')b.marks++}
+  const H=['start','seconds_recorded','gray_sec','orange_sec','red_sec','nudge_episodes','episodes_per_min','avg_tempo_hz','avg_strength_pct','marks'];
+  return [H.join(','),...[...B.entries()].map(([k,b])=>{const d=new Date(k);return [d.toLocaleDateString()+' '+d.toTimeString().slice(0,5),Math.round(b.sec),+b.gray.toFixed(1),+b.orange.toFixed(1),+b.red.toFixed(1),b.eps,
+    +(b.eps/Math.max(b.sec/60,1/60)).toFixed(2),b.tw?+(b.tsum/b.tw).toFixed(2):'',Math.round(b.psum/Math.max(b.n,1)),b.marks].map(v=>String(v).includes(',')?'"'+v+'"':v).join(',')})].join('\n')}
+$('rSum').onclick=async()=>{const m=await saveText('tricorder-recording-summary-15min.csv',recSummaryCsv());if(m)$('recSt').textContent=m};
 $('rClear').onclick=()=>{const b=$('rClear');if(b.dataset.arm){delete b.dataset.arm;b.textContent='Clear';REC=[];markN=0;recBtns(recOn);recStatus()}
   else{b.dataset.arm=1;b.textContent='Tap again to clear';setTimeout(()=>{delete b.dataset.arm;b.textContent='Clear'},3000)}};
 
@@ -482,7 +502,7 @@ const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.
 const SF=[['thr','Stillness threshold',2,30,0.5,'mg'],['minBout','Shortest sleep bout counted',10,90,5,'min'],['wakeBreak','Merge wake gaps up to',1,20,1,'min'],
 ['nStart','Night window starts',18,24,0.5,'h'],['nEnd','Night window ends',4,14,0.5,'h']];
 let SL=Object.assign({thr:8,minBout:20,wakeBreak:5,nStart:21,nEnd:11,naps:0},store.get('pt_sleep',{}));
-let LOG=(store.get('pt_log',[])||[]).map(a=>({epoch:a[0],act:a[1],peak:a[2],steps:a[3],rh:a[4],pos:a[5],flags:a[6],gx:a[7],gy:a[8],gz:a[9]}));
+let LOG=(store.get('pt_log',[])||[]).map(a=>({epoch:a[0],act:a[1],peak:a[2],steps:a[3],rh:a[4],pos:a[5],flags:a[6],gx:a[7],gy:a[8],gz:a[9],red:a[10],nud:a[11],tempo:a[12],per:a[13]}));
 let selDay=null,SLP=null;
 const lmsg=t=>$('lMsg').textContent=t;
 const fmtH=h=>{const hh=Math.floor(h)%24,mm=Math.round((h%1)*60);return (hh%12||12)+(mm?':'+String(mm).padStart(2,'0'):'')+(hh<12?' am':' pm')};
@@ -492,7 +512,7 @@ for(const [k,,,,,u] of SF){const el=$('q_'+k);el.oninput=()=>{SL[k]=+el.value;$(
 $('slNaps').checked=!!SL.naps}
 $('slNaps').onchange=e=>{SL.naps=e.target.checked?1:0;store.set('pt_sleep',SL);analyzeAll()};
 
-function saveLog(){store.set('pt_log',LOG.map(r=>[r.epoch,r.act,r.peak,r.steps,r.rh,r.pos,r.flags,r.gx,r.gy,r.gz]))}
+function saveLog(){store.set('pt_log',LOG.map(r=>[r.epoch,r.act,r.peak,r.steps,r.rh,r.pos,r.flags,r.gx,r.gy,r.gz,r.red??null,r.nud??null,r.tempo??null,r.per??null]))}
 function mergeLog(recs){const m=new Map(LOG.map(r=>[r.epoch,r]));for(const r of recs)m.set(r.epoch,r);
   LOG=[...m.values()].sort((a,b)=>a.epoch-b.epoch);const cut=Date.now()/1000-60*86400;LOG=LOG.filter(r=>r.epoch>cut);saveLog()}
 
@@ -505,15 +525,17 @@ async function downloadLog(){
       const w=new DataView(new ArrayBuffer(4));w.setUint32(0,idx,true);
       await (ch.log.writeValueWithResponse?ch.log.writeValueWithResponse(w.buffer):ch.log.writeValue(w.buffer));
       const v=await ch.log.readValue();total=v.getUint32(0,true);const n=v.getUint8(8);
-      for(let i=0;i<n;i++){const o=9+i*20;raw.push({t:v.getUint32(o,true),up:v.getUint32(o+4,true),boot:v.getUint16(o+8,true),act:v.getUint16(o+10,true)/10,
-        steps:v.getUint8(o+12),rh:v.getUint8(o+13),gx:v.getInt8(o+14)/127,gy:v.getInt8(o+15)/127,gz:v.getInt8(o+16)/127,pos:v.getUint8(o+17),flags:v.getUint8(o+18),peak:v.getUint8(o+19)*4})}
+      const v2=v.byteLength===10+n*24,hd=v2?10:9,sz=v2?24:20;
+      for(let i=0;i<n;i++){const o=hd+i*sz;const r={t:v.getUint32(o,true),up:v.getUint32(o+4,true),boot:v.getUint16(o+8,true),act:v.getUint16(o+10,true)/10,
+        steps:v.getUint8(o+12),rh:v.getUint8(o+13),gx:v.getInt8(o+14)/127,gy:v.getInt8(o+15)/127,gz:v.getInt8(o+16)/127,pos:v.getUint8(o+17),flags:v.getUint8(o+18),peak:v.getUint8(o+19)*4};
+        if(v2){r.red=v.getUint8(o+20);r.nud=v.getUint8(o+21);r.tempo=v.getUint8(o+22)/10;r.per=v.getUint8(o+23)}raw.push(r)}
       if(!n)break;idx+=n;$('lProg').style.width=(Math.min(idx/total,1)*100)+'%';lmsg(`Downloading ${idx.toLocaleString()} of ${total.toLocaleString()} minutes…`);
     }
   }catch(e){lmsg('Download stopped: '+e.message+'. Stay close to the device and try again.');return}
   const anchor={};for(const r of raw)if(r.flags&128&&!(r.boot in anchor))anchor[r.boot]=r;
   let lost=0;const recs=[];
   for(const r of raw){if(r.flags&128)continue;const a=anchor[r.boot];const ep=r.t||(a?a.t+(r.up-a.up):0);if(!ep){lost++;continue}
-    recs.push({epoch:ep,act:r.act,peak:r.peak,steps:r.steps,rh:r.rh,pos:r.pos,flags:r.flags&127,gx:r.gx,gy:r.gy,gz:r.gz})}
+    recs.push({epoch:ep,act:r.act,peak:r.peak,steps:r.steps,rh:r.rh,pos:r.pos,flags:r.flags&127,gx:r.gx,gy:r.gy,gz:r.gz,red:r.red,nud:r.nud,tempo:r.tempo,per:r.per})}
   mergeLog(recs);
   lmsg(`Downloaded ${recs.length.toLocaleString()} minutes`+(lost?` (${lost} from a power-up with no clock sync were skipped — connect once after each power-up)`:'')+'.');
   analyzeAll();
@@ -562,8 +584,8 @@ function renderDay(){
     set('sRest',best.rest+' ('+best.rb+'×)');set('sEff',Math.round(best.asleep/((wake-bed)/60)*100)+'%')}
   else['sBed','sWake','sAsleep','sRest','sEff'].forEach(id=>set(id,'no sleep found'));
   const dayR=LOG.filter(r=>r.epoch>=d0&&r.epoch<d0+86400);
-  set('sSteps',dayR.reduce((s,r)=>s+r.steps,0).toLocaleString());set('sRh',(dayR.reduce((s,r)=>s+r.rh,0)/60).toFixed(1));set('sNudge',dayR.filter(r=>r.flags&1).length);
-  drawDay();
+  set('sSteps',dayR.reduce((s,r)=>s+r.steps,0).toLocaleString());set('sRh',(dayR.reduce((s,r)=>s+r.rh+(r.red||0),0)/60).toFixed(1));set('sNudge',dayR.filter(r=>r.flags&1).length);
+  drawDay();renderBins();
 }
 const lcv=$('lcv');
 function drawDay(){
@@ -577,16 +599,18 @@ function drawDay(){
   for(let i=0;i<LOG.length;i++){const R=LOG[i];if(R.epoch<d0||R.epoch>=d0+86400)continue;const m=(R.epoch-d0)/60,px=X(m);
     if(SLP.sl[i]){x.fillStyle=SLP.sl[i]===1?'rgba(127,119,221,.35)':'rgba(127,119,221,.15)';x.fillRect(px,8*r,bw+0.5,plotH)}
     x.fillStyle='#8a979b';const y=ly(R.act);x.fillRect(px,y,bw,8*r+plotH-y);
-    if(R.rh){x.fillStyle='#ff8a5c';const h=plotH*0.35*R.rh/60;x.fillRect(px,8*r+plotH-h,bw,h)}
+    if(R.rh||R.red){x.fillStyle='#ff8a5c';const h=plotH*0.35*Math.min(R.rh+(R.red||0),60)/60;x.fillRect(px,8*r+plotH-h,bw,h)}
     if(R.steps){x.fillStyle='#3f97a5';x.fillRect(px,8*r+plotH-Math.min(R.steps/120,1)*plotH*0.25,bw,Math.min(R.steps/120,1)*plotH*0.25)}
     if(R.flags&1){x.fillStyle='#ff5a1f';x.fillRect(px-r,8*r,2*r,10*r)}}
   x.setLineDash([5*r,4*r]);x.strokeStyle='rgba(127,119,221,.9)';x.lineWidth=r;const ty=ly(SL.thr);x.beginPath();x.moveTo(padL,ty);x.lineTo(W-padL,ty);x.stroke();x.setLineDash([]);
 }
 new ResizeObserver(drawDay).observe(lcv);
 
-const HEAD=['local_time','epoch','activity_mg','peak_mg','steps','rhythm_sec','posture_deg','seated','nudge','standup_alert','grav_x','grav_y','grav_z','sleep_est'];
+const HEAD=['local_time','epoch','activity_mg','peak_mg','steps','rhythm_sec','posture_deg','seated','nudge','standup_alert','grav_x','grav_y','grav_z','sleep_est',
+'gray_sec','orange_sec','red_sec','nudges','avg_tempo_hz','avg_strength_pct'];
 const rowOf=(R,i)=>{const d=new Date(R.epoch*1000);const lt=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+d.toTimeString().slice(0,5);
-  return[lt,R.epoch,+R.act.toFixed(1),R.peak,R.steps,R.rh,R.pos===255?'':R.pos,R.flags&2?1:0,R.flags&1?1:0,R.flags&4?1:0,+R.gx.toFixed(2),+R.gy.toFixed(2),+R.gz.toFixed(2),SLP?(['wake','sleep','restless'][SLP.sl[i]]||'wake'):'']};
+  return[lt,R.epoch,+R.act.toFixed(1),R.peak,R.steps,R.rh,R.pos===255?'':R.pos,R.flags&2?1:0,R.flags&1?1:0,R.flags&4?1:0,+R.gx.toFixed(2),+R.gy.toFixed(2),+R.gz.toFixed(2),SLP?(['wake','sleep','restless'][SLP.sl[i]]||'wake'):'',
+  R.red==null?'':Math.max(0,60-R.rh-R.red),R.rh,R.red??'',R.nud??'',R.tempo||'',R.per??'']};
 const csv=()=>[HEAD.join(','),...LOG.map((R,i)=>rowOf(R,i).join(','))].join('\n');
 $('lCsv').onclick=async()=>{if(!LOG.length){lmsg('Nothing to save yet — download the log first.');return}
   const name='tricorder-log-'+dayKey(Date.now()/1000)+'.csv',file=new File([csv()],name,{type:'text/csv'});
@@ -613,8 +637,55 @@ function demoLog(){const out=[],now=Math.floor(Date.now()/60000)*60,start=now-2*
     if(asleep){act=1.5+R()*2.5;if(R()<0.03)act=12+R()*25}
     else if((h>8.3&&h<8.8)||(h>12.2&&h<12.6)||(h>17.6&&h<18.1)){act=60+R()*60;steps=80+Math.floor(R()*30)}
     else{act=8+R()*14;if(R()<0.05)steps=Math.floor(R()*20);const deskT=(h>9&&h<12)||(h>13&&h<17);if(deskT&&R()<0.12){rh=20+Math.floor(R()*40);act+=25;if(R()<0.25)fl|=1}fl|=deskT?2:0}
-    out.push({epoch:t,act:+act.toFixed(1),peak:Math.round(act*3),steps,rh,pos:asleep?85:(fl&2?6:60),flags:fl,gx:asleep?.95:.1,gy:.05,gz:asleep?.1:.98})}
+    let red=0,nud=0,tempo=0,per=Math.round(12+R()*15);
+    if(rh){red=fl&1?Math.min(60-rh,10+Math.floor(R()*15)):0;nud=fl&1?1+Math.floor(R()*3):0;tempo=+(4.2+R()*0.9).toFixed(1);per=Math.round(55+R()*35)}
+    out.push({epoch:t,act:+act.toFixed(1),peak:Math.round(act*3),steps,rh,pos:asleep?85:(fl&2?6:60),flags:fl,gx:asleep?.95:.1,gy:.05,gz:asleep?.1:.98,red,nud,tempo,per})}
   return out}
+/* ===== Interval summary ===== */
+let BIN=store.get('pt_bin',15);
+const BINS=[5,15,30,60];
+function renderBinSeg(){$('binSeg').innerHTML=BINS.map(b=>`<button data-b="${b}" class="${b===BIN?'on':''}">${b===60?'1 hour':b+' min'}</button>`).join('')}
+$('binSeg').onclick=e=>{const b=+e.target.dataset.b;if(!b)return;BIN=b;store.set('pt_bin',b);renderBinSeg();renderBins()};
+const hm=ep=>new Date(ep*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+function binsFor(d0,size){const n=Math.round(1440/size),B=Array.from({length:n},(_,i)=>({start:d0+i*size*60,min:0,gray:0,orange:0,red:0,nud:0,ep:0,tw:0,tsum:0,psum:0,pn:0,steps:0,v2:0}));
+  for(const R of LOG){if(R.epoch<d0||R.epoch>=d0+86400)continue;const b=B[Math.floor((R.epoch-d0)/60/size)];if(!b)continue;
+    b.min++;b.orange+=R.rh;b.steps+=R.steps;if(R.flags&1)b.ep++;
+    if(R.red!=null){b.v2++;b.red+=R.red;b.gray+=Math.max(0,60-R.rh-R.red);b.nud+=R.nud||0;if(R.tempo){const w=R.rh+R.red||1;b.tw+=w;b.tsum+=w*R.tempo}if(R.per!=null){b.psum+=R.per;b.pn++}}
+    else b.gray+=Math.max(0,60-R.rh)}
+  return B}
+const binRow=b=>[hm(b.start),b.min,Math.round(b.gray),Math.round(b.orange),Math.round(b.red),b.nud,b.min?+(b.nud/b.min).toFixed(2):0,b.tw?+(b.tsum/b.tw).toFixed(2):'',b.pn?Math.round(b.psum/b.pn):'',b.ep,b.steps];
+const BHEAD=['start','minutes_logged','gray_sec','orange_sec','red_sec','nudges','nudges_per_min','avg_tempo_hz','avg_strength_pct','episodes','steps'];
+let curBins=[];
+function renderBins(){
+  if(!selDay){curBins=[];$('bTab').innerHTML='';drawBins();return}
+  const d0=new Date(selDay+'T00:00:00').getTime()/1000;curBins=binsFor(d0,BIN);
+  const rows=curBins.filter(b=>b.min);
+  $('bTab').innerHTML=rows.length?`<thead><tr><th>Start</th><th>Logged</th><th>Gray s</th><th>Orange s</th><th>Red s</th><th>Nudges</th><th>Per min</th><th>Avg tempo</th><th>Strength</th><th>Steps</th></tr></thead><tbody>`+
+    rows.map(b=>{const r=binRow(b);return `<tr><td>${r[0]}</td><td class="num">${r[1]}m</td><td class="num">${r[2]}</td><td class="num">${r[3]}</td><td class="num">${r[4]}</td><td class="num">${r[5]}</td><td class="num">${r[6]}</td><td class="num">${r[7]===''?'–':r[7]+' Hz'}</td><td class="num">${r[8]===''?'–':r[8]+'%'}</td><td class="num">${r[10]}</td></tr>`}).join('')+'</tbody>':'';
+  const tot=rows.reduce((a,b)=>({o:a.o+b.orange,r:a.r+b.red,n:a.n+b.nud,m:a.m+b.min}),{o:0,r:0,n:0,m:0});
+  $('bNote').textContent=rows.length?`This day: ${(tot.o/60).toFixed(1)} min orange, ${(tot.r/60).toFixed(1)} min red, ${tot.n} nudges across ${tot.m} logged minutes (${(tot.n/Math.max(tot.m,1)*60).toFixed(1)} per hour). Gray + orange + red = time logged.`:'No log minutes for this day yet.';
+  drawBins();
+}
+const bcv=$('bcv');
+function drawBins(){
+  const r=devicePixelRatio||1,W=bcv.width=bcv.clientWidth*r,Hh=bcv.height=bcv.clientHeight*r,x=bcv.getContext('2d');
+  const padL=6*r,padR=30*r,padB=22*r,top=10*r,plotH=Hh-padB-top,pw=W-padL-padR,n=curBins.length||Math.round(1440/BIN),bw=pw/n;
+  x.font=`${11*r}px IBM Plex Sans,sans-serif`;const ink=getComputedStyle(document.body).color;x.fillStyle=ink;
+  for(let h=0;h<=24;h+=3){const px=padL+pw*h/24;x.globalAlpha=.15;x.fillRect(px,top,1,plotH);x.globalAlpha=.7;if(h<24)x.fillText(fmtH(h),px+3*r,Hh-6*r)}
+  for(const hz of [0,4,8,12]){const y=top+plotH-plotH*hz/12;x.globalAlpha=.6;x.fillText(hz+'',W-padR+6*r,y+4*r)}x.globalAlpha=1;
+  if(!curBins.length){x.globalAlpha=.6;x.fillText('Download the log to see the summary',12*r,26*r);x.globalAlpha=1;return}
+  curBins.forEach((b,i)=>{if(!b.min)return;const tot=b.min*60,px=padL+i*bw,w=Math.max(bw-1.5*r,1);let y=top+plotH;
+    for(const [v,c] of [[b.red,'#ff5a1f'],[b.orange,'#ffb08a'],[b.gray,'rgba(160,172,176,.35)']]){const h=plotH*v/tot;x.fillStyle=c;x.fillRect(px,y-h,w,h);y-=h}});
+  x.strokeStyle='#0e4f5c';x.fillStyle='#0e4f5c';x.lineWidth=2*r;x.beginPath();let on=false;
+  curBins.forEach((b,i)=>{if(!b.tw){on=false;return}const cx=padL+i*bw+bw/2,cy=top+plotH-plotH*Math.min(b.tsum/b.tw,12)/12;on?x.lineTo(cx,cy):x.moveTo(cx,cy);on=true});x.stroke();
+  curBins.forEach((b,i)=>{if(!b.tw)return;const cx=padL+i*bw+bw/2,cy=top+plotH-plotH*Math.min(b.tsum/b.tw,12)/12;x.beginPath();x.arc(cx,cy,2.5*r,0,7);x.fill()});
+}
+new ResizeObserver(drawBins).observe(bcv);
+const binCsv=()=>[BHEAD.join(','),...curBins.filter(b=>b.min).map(b=>binRow(b).map(v=>String(v).includes(',')?'"'+v+'"':v).join(','))].join('\n');
+$('bSave').onclick=async()=>{if(!curBins.some(b=>b.min)){$('bNote').textContent='Nothing to save yet — download the log first.';return}
+  const m=await saveText(`tricorder-summary-${selDay}-${BIN}min.csv`,binCsv());if(m)$('bNote').textContent=m};
+$('bCopy').onclick=async()=>{try{await navigator.clipboard.writeText(binCsv());$('bNote').textContent='Summary copied — paste into Sheets, Numbers or Excel.'}catch(e){$('bNote').textContent='Copy was blocked by this browser.'}};
+renderBinSeg();
 buildSleepSliders();analyzeAll();
 
 buildSliders();draw();renderGates({mg:0,freq:0,per:0,tD:100,axD:90});renderDial({axG:0,lin:0,mg:0,rh:false});
