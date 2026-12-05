@@ -73,6 +73,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-of
     <button id="rSave" disabled>Save recording CSV</button>
     <button id="rCopy" disabled>Copy recording</button>
     <button id="rSum" disabled>Save 15-min summary</button>
+    <button id="rUp" disabled>Upload to cloud</button>
     <button id="rClear" disabled>Clear</button>
   </div>
   <div class="note" style="margin:0;width:100%">Tip: tap <b>Mark moment</b> whenever you notice yourself shaking (or not). The marks give you a ground truth to tune the gates against. Keep the screen on while recording; iPhone pauses the page when it locks.</div>
@@ -223,6 +224,15 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   </div>
   <div class="note" id="lMsg">The device records one line per minute, about 20 bytes each, and keeps 3.5 to 7 days. Download it here; this page also keeps a copy in this browser, so history builds up past what the device holds.</div>
   <div class="prog"><b id="lProg"></b></div>
+  <details id="cloudBox"><summary>Cloud sync (Railway) <span class="num" id="cState" style="font-weight:400;color:var(--mut)"></span></summary>
+    <div class="inp">
+      <input id="cUrl" placeholder="API address, e.g. https://tricorder-api.up.railway.app" autocomplete="off" inputmode="url">
+      <input id="cTok" placeholder="API token" autocomplete="off" type="password">
+    </div>
+    <label class="sw"><input type="checkbox" id="cAuto"> Upload automatically after each log download</label>
+    <div class="acts"><button id="cTestB">Test connection</button><button id="cUp">Upload now</button><button id="cLoad">Load last 30 days from cloud</button></div>
+    <div class="note" id="cMsg">Your minute log is stored in your own Postgres database on Railway, with nightly backups. Uploads are safe to repeat; nothing gets duplicated. When this page is opened from the Railway address, the API address fills in by itself.</div>
+  </details>
   <div class="days" id="lDays"></div>
   <div class="sum">
     <div class="t"><b class="num" id="sBed">–</b><span>fell asleep</span></div>
@@ -366,7 +376,7 @@ function renderDial(d){
 const RHEAD=['local_time','ms','rhythm_strength_pct','tempo_hz','motion_mg','linearity','axis_vs_gravity_deg','axis_wobble_deg','tempo_drift_pct',
 'sustain_s','gate_strength','gate_band','gate_tempo_steady','gate_direction_steady','gate_noise','all_gates','device_rhythmic','nudge','seated','posture_deg','temp_c','pressure_hpa','mark'];
 let REC=[],recOn=false,recT0=0,markN=0,pendMark=0,wakeLock=null,lastRecMs=0,gapN=0;
-const recBtns=on=>{for(const id of ['rSave','rCopy','rClear','rSum'])$(id).disabled=!REC.length;$('rMark').disabled=!on};
+const recBtns=on=>{for(const id of ['rSave','rCopy','rClear','rSum','rUp'])$(id).disabled=!REC.length;$('rMark').disabled=!on};
 function recStatus(){const sec=recOn?(Date.now()-recT0)/1000:(REC.length?(REC[REC.length-1][1]-REC[0][1])/1000:0);
   const t=Math.floor(sec/60)+':'+String(Math.floor(sec%60)).padStart(2,'0');
   $('recSt').textContent=recOn?`Recording ${t} · ${REC.length.toLocaleString()} rows · ${markN} marks`+(gapN?` · ${gapN} gaps`:''):
@@ -512,7 +522,7 @@ for(const [k,,,,,u] of SF){const el=$('q_'+k);el.oninput=()=>{SL[k]=+el.value;$(
 $('slNaps').checked=!!SL.naps}
 $('slNaps').onchange=e=>{SL.naps=e.target.checked?1:0;store.set('pt_sleep',SL);analyzeAll()};
 
-function saveLog(){store.set('pt_log',LOG.map(r=>[r.epoch,r.act,r.peak,r.steps,r.rh,r.pos,r.flags,r.gx,r.gy,r.gz,r.red??null,r.nud??null,r.tempo??null,r.per??null]))}
+function saveLog(){store.set('pt_log',LOG.filter(r=>!r.demo).map(r=>[r.epoch,r.act,r.peak,r.steps,r.rh,r.pos,r.flags,r.gx,r.gy,r.gz,r.red??null,r.nud??null,r.tempo??null,r.per??null]))}
 function mergeLog(recs){const m=new Map(LOG.map(r=>[r.epoch,r]));for(const r of recs)m.set(r.epoch,r);
   LOG=[...m.values()].sort((a,b)=>a.epoch-b.epoch);const cut=Date.now()/1000-60*86400;LOG=LOG.filter(r=>r.epoch>cut);saveLog()}
 
@@ -537,6 +547,7 @@ async function downloadLog(){
   for(const r of raw){if(r.flags&128)continue;const a=anchor[r.boot];const ep=r.t||(a?a.t+(r.up-a.up):0);if(!ep){lost++;continue}
     recs.push({epoch:ep,act:r.act,peak:r.peak,steps:r.steps,rh:r.rh,pos:r.pos,flags:r.flags&127,gx:r.gx,gy:r.gy,gz:r.gz,red:r.red,nud:r.nud,tempo:r.tempo,per:r.per})}
   mergeLog(recs);
+  setTimeout(()=>{if($('cAuto').checked&&cfgd())cloudUpload(true)},0);
   lmsg(`Downloaded ${recs.length.toLocaleString()} minutes`+(lost?` (${lost} from a power-up with no clock sync were skipped — connect once after each power-up)`:'')+'.');
   analyzeAll();
 }
@@ -639,8 +650,39 @@ function demoLog(){const out=[],now=Math.floor(Date.now()/60000)*60,start=now-2*
     else{act=8+R()*14;if(R()<0.05)steps=Math.floor(R()*20);const deskT=(h>9&&h<12)||(h>13&&h<17);if(deskT&&R()<0.12){rh=20+Math.floor(R()*40);act+=25;if(R()<0.25)fl|=1}fl|=deskT?2:0}
     let red=0,nud=0,tempo=0,per=Math.round(12+R()*15);
     if(rh){red=fl&1?Math.min(60-rh,10+Math.floor(R()*15)):0;nud=fl&1?1+Math.floor(R()*3):0;tempo=+(4.2+R()*0.9).toFixed(1);per=Math.round(55+R()*35)}
-    out.push({epoch:t,act:+act.toFixed(1),peak:Math.round(act*3),steps,rh,pos:asleep?85:(fl&2?6:60),flags:fl,gx:asleep?.95:.1,gy:.05,gz:asleep?.1:.98,red,nud,tempo,per})}
+    out.push({demo:true,epoch:t,act:+act.toFixed(1),peak:Math.round(act*3),steps,rh,pos:asleep?85:(fl&2?6:60),flags:fl,gx:asleep?.95:.1,gy:.05,gz:asleep?.1:.98,red,nud,tempo,per})}
   return out}
+/* ===== Cloud sync ===== */
+const sameOrigin=location.protocol==='https:'&&!/github\.io$/.test(location.hostname)?location.origin:'';
+const api=()=>($('cUrl').value.trim()||sameOrigin).replace(/\/+$/,'');
+const tok=()=>$('cTok').value.trim();
+$('cUrl').value=store.get('pt_api','')||sameOrigin;$('cTok').value=store.get('pt_apitok','');$('cAuto').checked=store.get('pt_auto',true);
+$('cUrl').onchange=()=>store.set('pt_api',$('cUrl').value.trim());$('cTok').onchange=()=>store.set('pt_apitok',tok());$('cAuto').onchange=e=>store.set('pt_auto',e.target.checked);
+const cmsg=t=>$('cMsg').textContent=t;
+async function apiCall(path,opt={}){
+  if(!api()||!tok())throw new Error('add the API address and token first');
+  const r=await fetch(api()+path,Object.assign({},opt,{headers:Object.assign({'Authorization':'Bearer '+tok()},opt.body?{'Content-Type':'application/json'}:{})}));
+  if(r.status===401)throw new Error('the token was rejected');
+  if(!r.ok)throw new Error('server said '+r.status);
+  return r.json()}
+const cfgd=()=>!!(api()&&tok());
+function cState(){$('cState').textContent=cfgd()?'· set up':'· not set up'}
+cState();$('cUrl').addEventListener('input',cState);$('cTok').addEventListener('input',cState);
+$('cTestB').onclick=async()=>{try{const j=await apiCall('/api/ping');cmsg(`Connected. ${j.minutes.toLocaleString()} minutes stored in the cloud`+(j.latest?`, latest ${new Date(j.latest).toLocaleString()}`:'')+'.')}catch(e){cmsg('Could not connect: '+e.message+'. This works from GitHub Pages, the Railway address or your Mac, but not inside the Claude app.')}};
+async function cloudUpload(quiet){
+  if(!cfgd()){if(!quiet)cmsg('Add the API address and token first.');return}
+  const key='pt_up_'+api(),last=store.get(key,0),rows=LOG.filter(r=>r.epoch>last&&!r.demo);
+  if(!rows.length){if(!quiet)cmsg('Cloud is already up to date.');return}
+  try{let n=0;for(let i=0;i<rows.length;i+=2000){const part=rows.slice(i,i+2000);const j=await apiCall('/api/minutes',{method:'POST',body:JSON.stringify({rows:part})});n+=j.stored;cmsg(`Uploading ${n.toLocaleString()} of ${rows.length.toLocaleString()} minutes…`)}
+    store.set(key,rows[rows.length-1].epoch);cmsg(`Uploaded ${n.toLocaleString()} minutes to the cloud.`);lmsg($('lMsg').textContent+' Synced to cloud.')}
+  catch(e){cmsg('Upload failed: '+e.message+'. Your data is still on this phone; try Upload now later.')}}
+$('cUp').onclick=()=>cloudUpload(false);
+$('cLoad').onclick=async()=>{try{const end=Math.floor(Date.now()/1000)+60,j=await apiCall(`/api/minutes?start=${end-30*86400}&end=${end}`);
+  mergeLog(j.rows.map(r=>({epoch:r.epoch,act:r.act??0,peak:r.peak??0,steps:r.steps??0,rh:r.rh??0,pos:r.pos??255,flags:r.flags??0,gx:r.gx??0,gy:r.gy??0,gz:r.gz??0,red:r.red,nud:r.nud,tempo:r.tempo||0,per:r.per})));
+  analyzeAll();cmsg(`Loaded ${j.rows.length.toLocaleString()} minutes from the cloud.`)}catch(e){cmsg('Load failed: '+e.message)}};
+$('rUp').onclick=async()=>{if(demo){$('recSt').textContent='Demo recordings are not uploaded.';return}try{const j=await apiCall('/api/recordings',{method:'POST',body:JSON.stringify({columns:RHEAD,rows:REC})});$('recSt').textContent=`Uploaded recording #${j.id}: ${j.rows.toLocaleString()} rows, ${j.marks} marks.`;$('rSave').dataset.saved=1}
+  catch(e){$('recSt').textContent='Upload failed: '+e.message}};
+
 /* ===== Interval summary ===== */
 let BIN=store.get('pt_bin',15);
 const BINS=[5,15,30,60];
